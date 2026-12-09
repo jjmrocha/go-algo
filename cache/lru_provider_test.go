@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -24,7 +25,7 @@ func mustNewLRUWithProvider[K comparable, V any](t testing.TB, capacity int, p P
 // counterProvider returns a Provider that increments a call counter and
 // returns the key as value (for string→string) or a supplied static value.
 func counterProvider[K comparable](calls *atomic.Int32) Provider[K, K] {
-	return func(key K) (K, error) {
+	return func(_ context.Context, key K) (K, error) {
 		calls.Add(1)
 		return key, nil
 	}
@@ -41,7 +42,7 @@ func TestNewLRUWithProvider(t *testing.T) {
 	})
 
 	t.Run("no options", func(t *testing.T) {
-		p := func(_ string) (int, error) { return 0, nil }
+		p := func(_ context.Context, _ string) (int, error) { return 0, nil }
 		// when
 		_, err := NewLRUWithProvider[string, int](p)
 		// then
@@ -49,7 +50,7 @@ func TestNewLRUWithProvider(t *testing.T) {
 	})
 
 	t.Run("invalid cap", func(t *testing.T) {
-		p := func(_ string) (int, error) { return 0, nil }
+		p := func(_ context.Context, _ string) (int, error) { return 0, nil }
 		for _, cap := range []int{0, -1} {
 			// when
 			_, err := NewLRUWithProvider[string, int](p, WithCapacity(cap))
@@ -59,7 +60,7 @@ func TestNewLRUWithProvider(t *testing.T) {
 	})
 
 	t.Run("invalid ttl", func(t *testing.T) {
-		p := func(_ string) (int, error) { return 0, nil }
+		p := func(_ context.Context, _ string) (int, error) { return 0, nil }
 		for _, ttl := range []time.Duration{0, -time.Second} {
 			// when
 			_, err := NewLRUWithProvider[string, int](p, WithCapacity(3), WithTTL(ttl))
@@ -110,7 +111,7 @@ func TestLRUProviderGet(t *testing.T) {
 	t.Run("provider error", func(t *testing.T) {
 		// given
 		providerErr := errors.New("provider failed")
-		p := func(_ string) (int, error) { return 0, providerErr }
+		p := func(_ context.Context, _ string) (int, error) { return 0, providerErr }
 		lp := mustNewLRUWithProvider(t, 3, p)
 		// when
 		result, err := lp.GetWithContext(t.Context(), "x")
@@ -123,7 +124,7 @@ func TestLRUProviderGet(t *testing.T) {
 		// given: provider fails on first call, succeeds on second
 		var calls atomic.Int32
 		providerErr := errors.New("transient error")
-		p := func(k string) (string, error) {
+		p := func(_ context.Context, k string) (string, error) {
 			n := calls.Add(1)
 			if n == 1 {
 				return "", providerErr
@@ -136,6 +137,64 @@ func TestLRUProviderGet(t *testing.T) {
 		assert.ErrorIs(t, err, providerErr)
 		// then: second call should retry the provider (not return a cached error)
 		result, err := lp.GetWithContext(t.Context(), "x")
+		assert.NoError(t, err)
+		assert.Equal(t, "x", result)
+		assert.Equal(t, int32(2), calls.Load())
+	})
+
+	t.Run("passes the caller's context to the provider", func(t *testing.T) {
+		// given
+		type key struct{}
+		ctx := context.WithValue(t.Context(), key{}, "caller")
+		var result any
+		p := func(ctx context.Context, k string) (string, error) {
+			result = ctx.Value(key{})
+			return k, nil
+		}
+		lp := mustNewLRUWithProvider(t, 3, p)
+		// when
+		_, err := lp.GetWithContext(ctx, "x")
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, "caller", result)
+	})
+
+	t.Run("Get passes a background context to the provider", func(t *testing.T) {
+		// given
+		var result context.Context
+		p := func(ctx context.Context, k string) (string, error) {
+			result = ctx
+			return k, nil
+		}
+		lp := mustNewLRUWithProvider(t, 3, p)
+		// when
+		_, err := lp.Get("x")
+		// then
+		assert.NoError(t, err)
+		assert.Equal(t, context.Background(), result)
+	})
+
+	t.Run("a cancelled caller stops a provider that respects its context, and the error is not cached", func(t *testing.T) {
+		// given
+		var calls atomic.Int32
+		finished := make(chan struct{}, 2)
+		p := func(ctx context.Context, k string) (string, error) {
+			defer func() { finished <- struct{}{} }()
+			if calls.Add(1) == 1 {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			return k, nil
+		}
+		lp := mustNewLRUWithProvider(t, 3, p)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := lp.GetWithContext(ctx, "x")
+		require.ErrorIs(t, err, context.Canceled)
+		<-finished
+		// when
+		result, err := lp.GetWithContext(t.Context(), "x")
+		// then
 		assert.NoError(t, err)
 		assert.Equal(t, "x", result)
 		assert.Equal(t, int32(2), calls.Load())

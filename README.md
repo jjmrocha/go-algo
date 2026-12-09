@@ -386,13 +386,13 @@ requests for the same key (via `singleflight`):
 
 ```go
 lp, err := cache.NewLRUWithProvider(
-    func(key string) (string, error) { return fetchFromDB(key) },
+    func(ctx context.Context, key string) (string, error) { return fetchFromDB(ctx, key) },
     cache.WithCapacity(100),
     cache.WithTTL(5 * time.Minute), // optional
 )
 
 value, err := lp.Get("key")                 // blocks until the provider returns
-value, err  = lp.GetWithContext(ctx, "key") // context-aware
+value, err  = lp.GetWithContext(ctx, "key") // the provider gets ctx
 lp.Invalidate("key")                        // force re-fetch on next Get
 ```
 
@@ -624,7 +624,8 @@ Constructor: `New[K comparable, V any]() *SingleFlight[K, V]`.
 Constructors: `NewLRUCache[K, V](opts ...Option) (*LRUCache[K, V], error)`,
 `NewLRUWithProvider[K, V](provider Provider[K, V], opts ...Option) (*LRUProvider[K, V], error)`.
 Options: `WithCapacity(n int) Option` (required), `WithTTL(d time.Duration) Option`.
-Types: `Option`, `Provider[K, V] = func(key K) (V, error)`.
+Types: `Option`, `Provider[K, V] = func(ctx context.Context, key K) (V, error)`. The provider gets the
+context of the call that missed (`context.Background()` for `Get`).
 Errors: `ErrInvalidCapacity`, `ErrInvalidTTL`, `ErrNilProvider`.
 
 `LRUCache[K, V]`:
@@ -643,7 +644,7 @@ Errors: `ErrInvalidCapacity`, `ErrInvalidTTL`, `ErrNilProvider`.
 | Method | Signature | Description |
 |--------|-----------|-------------|
 | Get | `Get(key K) (V, error)` | Cached value, loading via the provider on a miss (blocks). |
-| GetWithContext | `GetWithContext(ctx context.Context, key K) (V, error)` | Context-aware `Get`. |
+| GetWithContext | `GetWithContext(ctx context.Context, key K) (V, error)` | Context-aware `Get`; a miss passes `ctx` to the provider. |
 | Exists | `Exists(key K) bool` | Presence test; does not affect LRU order. |
 | Invalidate | `Invalidate(key K)` | Drop key; the next `Get` re-fetches. |
 | Len | `Len() int` | Number of entries. |

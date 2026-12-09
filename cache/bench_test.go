@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"fmt"
 	"testing"
 )
@@ -69,7 +70,7 @@ func BenchmarkLRUCacheGetParallel(b *testing.B) {
 
 func BenchmarkLRUProviderGetHit(b *testing.B) {
 	calls := 0
-	lp, _ := NewLRUWithProvider[string, int](func(key string) (int, error) {
+	lp, _ := NewLRUWithProvider[string, int](func(_ context.Context, key string) (int, error) {
 		calls++
 		return 42, nil
 	}, WithCapacity(1024))
@@ -81,7 +82,7 @@ func BenchmarkLRUProviderGetHit(b *testing.B) {
 }
 
 func BenchmarkLRUProviderGetMiss(b *testing.B) {
-	lp, _ := NewLRUWithProvider[int, int](func(key int) (int, error) {
+	lp, _ := NewLRUWithProvider[int, int](func(_ context.Context, key int) (int, error) {
 		return key, nil
 	}, WithCapacity(1))
 	i := 0

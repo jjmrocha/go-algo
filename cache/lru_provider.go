@@ -12,10 +12,13 @@ import (
 var ErrNilProvider = errors.New("provider cannot be nil")
 
 // Provider is a function that fetches the value for key on a cache miss.
-// It returns the fetched value and nil on success, or the zero value and a
-// non-nil error on failure. Errors are not cached; a failed read will be
+// ctx is the context of the call that missed: the one passed to
+// [LRUProvider.GetWithContext], or [context.Background] for [LRUProvider.Get].
+// When concurrent calls for the same key share one fetch, ctx is the first
+// caller's. It returns the fetched value and nil on success, or the zero value
+// and a non-nil error on failure. Errors are not cached; a failed read will be
 // retried on the next [LRUProvider.GetWithContext] call for the same key.
-type Provider[K comparable, V any] func(key K) (V, error)
+type Provider[K comparable, V any] func(ctx context.Context, key K) (V, error)
 
 // LRUProvider wraps an [LRUCache] with a lazy-loading [Provider], implementing
 // the cache-aside pattern. On a cache miss the provider is called in a
@@ -57,13 +60,14 @@ func NewLRUWithProvider[K comparable, V any](provider Provider[K, V], opts ...Op
 }
 
 // GetWithContext returns the cached value for key. On a cache miss the provider is called
-// in a background goroutine to read the value, which is stored in the cache
+// with ctx in a background goroutine to read the value, which is stored in the cache
 // before being returned to all concurrent callers waiting on the same key.
 //
-// ctx controls how long the caller is willing to wait for the result. If ctx
-// is cancelled before the computation completes, GetWithContext returns the zero value of
-// V and ctx.Err(). The background computation continues and its result will be
-// available to subsequent calls.
+// ctx controls how long the caller is willing to wait for the result, and is
+// passed to the provider. If ctx is cancelled before the computation completes,
+// GetWithContext returns the zero value of V and ctx.Err(). A provider that
+// respects ctx then stops too; one that ignores it continues, and its result
+// will be available to subsequent calls.
 //
 // Provider errors are not cached; a subsequent GetWithContext will retry the provider.
 func (lp *LRUProvider[K, V]) GetWithContext(ctx context.Context, key K) (V, error) {
@@ -71,18 +75,18 @@ func (lp *LRUProvider[K, V]) GetWithContext(ctx context.Context, key K) (V, erro
 		return value, nil
 	}
 
-	return lp.read(key).AwaitWithContext(ctx)
+	return lp.read(ctx, key).AwaitWithContext(ctx)
 }
 
 // Get returns the cached value for key, blocking indefinitely until the
 // provider completes on a cache miss. It is equivalent to calling
-// GetWithContext with context.Background().
+// GetWithContext with context.Background(), which the provider receives.
 func (lp *LRUProvider[K, V]) Get(key K) (V, error) {
 	if value, ok := lp.cache.Get(key); ok {
 		return value, nil
 	}
 
-	return lp.read(key).Await()
+	return lp.read(context.Background(), key).Await()
 }
 
 // Exists reports whether key is currently held in the cache.
@@ -112,9 +116,9 @@ func (lp *LRUProvider[K, V]) Cap() int {
 	return lp.cache.Cap()
 }
 
-func (lp *LRUProvider[K, V]) read(key K) *future.Future[V] {
+func (lp *LRUProvider[K, V]) read(ctx context.Context, key K) *future.Future[V] {
 	fn := func() (V, error) {
-		value, err := lp.provider(key)
+		value, err := lp.provider(ctx, key)
 		if err != nil {
 			var zero V
 			return zero, err
